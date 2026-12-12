@@ -571,11 +571,13 @@ def backup_boot_chain(dev, folder):
     bdir.mkdir(parents=True, exist_ok=True)
     log(f"\n== backing up current boot chain ({suffix}) to {bdir}")
     for part in ("boot", "init_boot", "vendor_boot"):
-        tmp = f"/data/local/tmp/nf_{part}.img"
-        run(dev.a("shell", "su", "-c", f"dd if=/dev/block/by-name/{part}{suffix} of={tmp} bs=4M && chmod 644 {tmp}"),
-            mutating=False, capture=True)
-        run(dev.a("pull", tmp, str(bdir / f"{part}{suffix}.img")), mutating=False, capture=True)
-        run(dev.a("shell", "su", "-c", f"rm {tmp}"), mutating=False, capture=True, check=False)
+        # stream the partition straight to the Mac: no temp file left on the phone
+        out = bdir / f"{part}{suffix}.img"
+        with open(out, "wb") as f:
+            r = subprocess.run(dev.a("exec-out", "su", "-c", f"dd if=/dev/block/by-name/{part}{suffix} bs=4M 2>/dev/null"),
+                               stdout=f, stderr=subprocess.PIPE)
+        if r.returncode != 0 or out.stat().st_size == 0:
+            die(f"Backup of {part}{suffix} failed; nothing was flashed. Fix the error and re-run.")
     return bdir
 
 
