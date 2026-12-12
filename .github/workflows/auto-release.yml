@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install 7-Zip
-        run: sudo apt-get update -qq && (sudo apt-get install -y -qq 7zip || sudo apt-get install -y -qq p7zip-full)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd && (sudo apt-get install -y -qq 7zip || sudo apt-get install -y -qq p7zip-full)
 
       - name: Detect newest stable build and its kernel source
         id: d

@@ -73,7 +73,7 @@ def main():
 
     hashes = nf.parse_hash_file(nf.fetch_asset(nf.archive_assets(rel, "hash")[0], a.workdir / "dl"))
     boot7z = nf.fetch_asset(nf.archive_assets(rel, "boot")[0], a.workdir / "dl")
-    nf.extract_and_verify([boot7z], a.workdir / "images", hashes, nf.need_7z())
+    nf.extract_and_verify([boot7z], a.workdir / "images", hashes)
     if nf.sha256_file(a.workdir / "images" / "boot.img") != hashes.get("boot.img"):
         sys.exit("boot.img failed hash verification")
 
