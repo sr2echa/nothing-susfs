@@ -262,9 +262,9 @@ def archive_assets(rel, kind):
     if kind == "hash":
         pat = re.compile(re.escape(rel["tag"]) + r"-hash\.sha256$")
     elif kind == "logical":
-        pat = re.compile(re.escape(rel["tag"]) + r"-image-logical\.7z(\.\d{3})?$")
+        pat = re.compile(re.escape(rel["tag"]) + r"-image-logical\.(7z|tar\.zst)(\.\d{3})?$")
     else:
-        pat = re.compile(re.escape(rel["tag"]) + rf"-image-{kind}\.7z$")
+        pat = re.compile(re.escape(rel["tag"]) + rf"-image-{kind}\.(7z|tar\.zst)$")
     return [rel["assets"][n] for n in names if pat.match(n)]
 
 
@@ -330,14 +330,56 @@ def parse_hash_file(path):
     return out
 
 
-def extract_and_verify(archives, outdir, hashes, sevenz):
+def extract_tar_zst(parts, outdir):
+    """Stream .tar.zst (or split .tar.zst.001..N) through the zstd CLI into tarfile (stdlib).
+    Flat image archives only: members must be plain files, no paths or links."""
+    import tarfile
+    import threading
+    zstd = shutil.which("zstd")
+    if not zstd:
+        hint = {"Darwin": "brew install zstd", "Linux": "sudo apt install zstd",
+                "Windows": "winget install Meta.Zstandard"}.get(platform.system(), "install zstd")
+        die(f"zstd is required to extract this archive. Install it: {hint}")
+    proc = subprocess.Popen([zstd, "-dc", "-q"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def feed():
+        try:
+            for p in sorted(parts):
+                with open(p, "rb") as f:
+                    shutil.copyfileobj(f, proc.stdin, 1 << 20)
+        except BrokenPipeError:
+            pass
+        finally:
+            proc.stdin.close()
+
+    t = threading.Thread(target=feed, daemon=True)
+    t.start()
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tf:
+            for m in tf:
+                name = Path(m.name).name
+                if not m.isfile() or name != m.name.lstrip("./"):
+                    die(f"Unexpected entry in archive: {m.name}")
+                with open(Path(outdir) / name, "wb") as out:
+                    shutil.copyfileobj(tf.extractfile(m), out, 1 << 20)
+    except tarfile.TarError as e:
+        die(f"Could not read archive ({e}). Delete it from the cache and re-run.")
+    t.join()
+    if proc.wait() != 0:
+        die("zstd failed to decompress the archive. Delete it from the cache and re-run.")
+
+
+def extract_and_verify(archives, outdir, hashes, sevenz=None):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    first = sorted(archives)[0]  # .7z or .7z.001 (7-Zip follows the volume chain)
-    r = run([sevenz, "x", "-y", f"-o{outdir}", first], check=False, mutating=False, capture=True)
-    if r.returncode != 0:
-        log((r.stdout or "")[-2000:])
-        die(f"7-Zip failed to extract {Path(first).name}. Delete it from the cache and re-run.")
+    first = sorted(archives)[0]  # .7z / .7z.001 (7-Zip follows the volume chain) or .tar.zst[.001]
+    if ".tar.zst" in Path(first).name:
+        extract_tar_zst(archives, outdir)
+    else:
+        r = run([sevenz or need_7z(), "x", "-y", f"-o{outdir}", first], check=False, mutating=False, capture=True)
+        if r.returncode != 0:
+            log((r.stdout or "")[-2000:])
+            die(f"7-Zip failed to extract {Path(first).name}. Delete it from the cache and re-run.")
     for img in sorted(outdir.glob("*.img")):
         want = hashes.get(img.name)
         if not want:
@@ -656,7 +698,7 @@ def main():
         else:
             log(f"  using {root_build['img'].name}  ({root_build['url']})")
 
-    sevenz = need_7z()
+    sevenz = None  # only needed for older .7z archives; resolved lazily in extract_and_verify
     log(f"\n== downloading {tag} into {folder}")
     hash_asset = archive_assets(rel, "hash")
     if not hash_asset:
@@ -747,6 +789,10 @@ def self_test():
     t = parse_tag("Metroid_C5.0-260924-2115")
     assert t and t["display"] == "C5.0-260924-2115" and t["sort"] == "2609242115"
     assert parse_tag("Metroid_C5.0-260924-2115_beta") is None and parse_tag("Pong_B4.1-260414-1749") is None
+    # archive switched from .7z to .tar.zst at C5.0-261127-1550; both must match
+    for ext in ("7z", "tar.zst"):
+        r = {"tag": "Metroid_X", "assets": {f"Metroid_X-image-boot.{ext}": 1, f"Metroid_X-image-logical.{ext}.001": 2}}
+        assert archive_assets(r, "boot") == [1] and archive_assets(r, "logical") == [2], ext
     assert is_downgrade("Metroid_B4.1-260814-1733", "Metroid_C5.0-260924-2115")
     assert not is_downgrade("Metroid_C5.0-260924-2115", "Metroid_C5.0-260924-2115")
     assert is_stable({"tag_name": "Metroid_B4.1-260814-1733", "name": "Metroid_B4.1-260814-1733"})
