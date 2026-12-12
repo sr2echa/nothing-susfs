@@ -770,7 +770,12 @@ def main():
             for i, a in enumerate(apks, 1):
                 log(f"  {i}) {a['name']}")
             apk = apks[pick_number("Which one (the 'spoofed' build installs under a randomized package name)?", len(apks)) - 1]
-            run(dev.a("install", "--user", "0", str(fetch_asset(apk, folder / "root"))))
+            apk_path = str(fetch_asset(apk, folder / "root"))
+            for _ in range(12):  # adb can drop for a few seconds right after boot
+                if subprocess.run(dev.a("get-state"), capture_output=True).returncode == 0:
+                    break
+                time.sleep(5)
+            run(dev.a("install", "--user", "0", apk_path))
     log("\nDone. Your data was not touched.")
     return 0
 
